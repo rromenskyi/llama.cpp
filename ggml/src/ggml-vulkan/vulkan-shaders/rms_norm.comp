@@ -81,10 +81,9 @@ void rms_norm(uint num_iters) {
             FLOAT_TYPE sum = FLOAT_TYPE(0.0f); // partial sum for thread in warp
 
             [[unroll]] for (uint col = tid, idx = 0; idx < num_iters; col += BLOCK_SIZE, ++idx) {
-                FLOAT_TYPE xi = FLOAT_TYPE(0);
-                if (col < ncols) {
-                    xi = FLOAT_TYPE(data_a[a_offset + col]);
-                }
+                // load unconditionally (clamped) so the unrolled loads issue together, then drop the padding
+                const FLOAT_TYPE xl = FLOAT_TYPE(data_a[a_offset + min(col, ncols - 1)]);
+                const FLOAT_TYPE xi = col < ncols ? xl : FLOAT_TYPE(0);
                 sum += xi * xi;
             }
 
@@ -106,10 +105,11 @@ void rms_norm(uint num_iters) {
             if (do_multiply) {
                 if (ncols > p.ne10) {
                     [[unroll]] for (uint col = tid, idx = 0; idx < num_iters; col += BLOCK_SIZE, ++idx) {
+                        const uint colc = min(col, ncols - 1);
+                        FLOAT_TYPE value = scale * FLOAT_TYPE(data_a[a_offset + colc]) * FLOAT_TYPE(data_b[b_offset + fastmod(colc, p.ne10)]);
                         if (col >= ncols) {
                             continue;
                         }
-                        FLOAT_TYPE value = scale * FLOAT_TYPE(data_a[a_offset + col]) * FLOAT_TYPE(data_b[b_offset + fastmod(col, p.ne10)]);
 #if RMS_NORM_ADD_FUSION
                         value += FLOAT_TYPE(data_c[d_offset + col]);
                         if (do_post_multiply) {
@@ -120,10 +120,11 @@ void rms_norm(uint num_iters) {
                     }
                 } else {
                     [[unroll]] for (uint col = tid, idx = 0; idx < num_iters; col += BLOCK_SIZE, ++idx) {
+                        const uint colc = min(col, ncols - 1);
+                        FLOAT_TYPE value = scale * FLOAT_TYPE(data_a[a_offset + colc]) * FLOAT_TYPE(data_b[b_offset + colc]);
                         if (col >= ncols) {
                             continue;
                         }
-                        FLOAT_TYPE value = scale * FLOAT_TYPE(data_a[a_offset + col]) * FLOAT_TYPE(data_b[b_offset + col]);
 #if RMS_NORM_ADD_FUSION
                         value += FLOAT_TYPE(data_c[d_offset + col]);
                         if (do_post_multiply) {

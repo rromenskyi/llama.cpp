@@ -1375,6 +1375,9 @@ vk_fa_tuning_params get_fa_tuning_params(const vk_device& device, uint32_t hsk, 
     }
 }
 
+// scalar: shuffles across wave64 halves go through shared memory
+static constexpr uint32_t FA_FLAG_XOR_SHMEM = 4096;
+
 vk_fa_pipeline_state get_fa_pipeline_state(const vk_device& device, const vk_fa_tuning_params& params, uint32_t hsk, uint32_t hsv, bool aligned, bool f32acc,
                                                   bool use_mask, bool use_mask_opt, bool use_logit_softcap, bool use_sparse, ggml_type k_type, ggml_type v_type) {
     const bool old_amd_windows = device->vendor_id == VK_VENDOR_ID_AMD && device->driver_id == vk::DriverId::eAmdProprietary &&
@@ -1387,6 +1390,12 @@ vk_fa_pipeline_state get_fa_pipeline_state(const vk_device& device, const vk_fa_
                      (use_sparse        ? 16 : 0);
 
     const uint32_t subgroup_size = params.disable_subgroups ? 0 : params.subgroup_size;
+
+    // GCN has no cross-half wave64 swizzle, the scalar shader exchanges those lanes through shared memory
+    static const bool gcn_xor_shuffle = getenv("GGML_VK_FA_GCN_XOR_SHUFFLE") != nullptr;
+    if (params.path == FA_SCALAR && device->architecture == AMD_GCN && subgroup_size == 64 && !gcn_xor_shuffle) {
+        flags |= FA_FLAG_XOR_SHMEM;
+    }
 
     return vk_fa_pipeline_state{hsk, hsv, params.block_rows, params.block_cols, params.d_split, params.row_split, params.shmem_staging, params.path, params.workgroup_size, subgroup_size, aligned, f32acc, flags, params.limit_occupancy_shmem, k_type, v_type};
 }
@@ -8016,7 +8025,10 @@ bool ggml_vk_flash_attn_scalar_shmem_support(const vk_device& device, const vk_f
         kblocksh_size = 0;
     }
 
-    const uint32_t total_size = tmpsh + tmpshv4 + masksh + iq_shmem + Qf + kvsh + kblocksh_size;
+    // xorsh, see FA_FLAG_XOR_SHMEM
+    const uint32_t xorsh = (device->architecture == AMD_GCN && params.subgroup_size == 64 && !params.disable_subgroups) ? wg_size * 4 * sizeof(float) : 0;
+
+    const uint32_t total_size = tmpsh + tmpshv4 + masksh + iq_shmem + Qf + kvsh + kblocksh_size + xorsh;
     const bool supported = total_size <= device->properties.limits.maxComputeSharedMemorySize;
 
     VK_LOG_DEBUG("ggml_vk_flash_attn_scalar_shmem_support(HSK=" << hsk << ", HSV=" << hsv << ", mmq=" << mmq << ", total_size=" << total_size << ", supported=" << supported);

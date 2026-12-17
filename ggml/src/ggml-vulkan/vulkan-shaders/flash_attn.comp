@@ -17,6 +17,7 @@
 #include "mul_mmq_shmem_types.glsl"
 #endif
 
+#extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_KHR_shader_subgroup_shuffle : enable
 #extension GL_KHR_shader_subgroup_vote : enable
 
@@ -46,6 +47,49 @@ layout (binding = 3) readonly buffer M {float16_t data_m[];};
 const uint32_t tmpsh_size = (SubGroupSize > 0) ? (row_split == 1 ? num_subgroups * D_split : num_subgroups) : WorkGroupSize;
 shared float tmpsh[tmpsh_size];
 shared FLOAT_TYPEV4 tmpshv4[tmpsh_size];
+
+// XOR_SHMEM: a shuffle by 32 or more lanes goes through shared memory, each wave uses its own slots
+shared vec4 xorsh[XOR_SHMEM ? WorkGroupSize : 1];
+
+vec4 xor_shmem(vec4 v, uint32_t s) {
+    const uint32_t t = gl_LocalInvocationIndex;
+    xorsh[t] = v;
+    subgroupMemoryBarrierShared();
+    subgroupBarrier();
+    const vec4 r = xorsh[t ^ s];
+    subgroupBarrier();
+    return r;
+}
+
+float fa_shuffle_xor(float v, uint32_t s) {
+    if (XOR_SHMEM && s >= 32) {
+        return xor_shmem(vec4(v), s).x;
+    }
+    return subgroupShuffleXor(v, s);
+}
+
+#if defined(FLOAT16)
+float16_t fa_shuffle_xor(float16_t v, uint32_t s) {
+    if (XOR_SHMEM && s >= 32) {
+        return float16_t(xor_shmem(vec4(float(v)), s).x);
+    }
+    return subgroupShuffleXor(v, s);
+}
+
+f16vec4 fa_shuffle_xor(f16vec4 v, uint32_t s) {
+    if (XOR_SHMEM && s >= 32) {
+        return f16vec4(xor_shmem(vec4(v), s));
+    }
+    return subgroupShuffleXor(v, s);
+}
+#endif
+
+vec4 fa_shuffle_xor(vec4 v, uint32_t s) {
+    if (XOR_SHMEM && s >= 32) {
+        return xor_shmem(v, s);
+    }
+    return subgroupShuffleXor(v, s);
+}
 
 const uint32_t masksh_stride = Br + 1;
 shared FLOAT_TYPE masksh[Bc * masksh_stride];
@@ -437,7 +481,7 @@ void main() {
             // Compute sum across the D_split
             [[unroll]] for (uint s = D_split / 2; s > 0; s >>= 1) {
                 [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
-                    Sf[r][c] += subgroupShuffleXor(Sf[r][c], s);
+                    Sf[r][c] += fa_shuffle_xor(Sf[r][c], s);
                 }
             }
         }
@@ -554,7 +598,7 @@ void main() {
         // Compute max across the row
         if (SubGroupSize > 0) {
             [[unroll]] for (uint s = D_split; s < SubGroupSize; s *= 2) {
-                rowmaxf = max(rowmaxf, subgroupShuffleXor(rowmaxf, s));
+                rowmaxf = max(rowmaxf, fa_shuffle_xor(rowmaxf, s));
             }
             if (row_split == 1) {
                 // Reduce inside workgroup with shmem
@@ -593,7 +637,7 @@ void main() {
         // Compute sum across the row
         if (SubGroupSize > 0) {
             [[unroll]] for (uint s = D_split; s < SubGroupSize; s *= 2) {
-                Lf[r] += subgroupShuffleXor(Lf[r], s);
+                Lf[r] += fa_shuffle_xor(Lf[r], s);
             }
             if (row_split == 1) {
                 barrier();
@@ -625,7 +669,7 @@ void main() {
             if (SubGroupSize > 0) {
                 [[unroll]] for (uint s = D_split; s < SubGroupSize; s *= 2) {
                     if (!OLD_AMD_WINDOWS) {
-                        Of[r][d] += subgroupShuffleXor(Of[r][d], s);
+                        Of[r][d] += fa_shuffle_xor(Of[r][d], s);
                     } else {
                         // Something about f16vec4 subgroupShuffleXor is broken on AMD Windows RDNA2 and below.
                         // Shuffle full vec4 as workaround.

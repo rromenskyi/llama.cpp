@@ -13,6 +13,11 @@
 
 #include "mul_mat_vec_iface.glsl"
 
+// four unsigned bytes to floats; explicit extracts map to v_cvt_f32_ubyte0..3 on AMD
+vec4 u8x4_to_vec4(const uint32_t x) {
+    return vec4(float(x & 0xFFu), float((x >> 8) & 0xFFu), float((x >> 16) & 0xFFu), float(x >> 24));
+}
+
 layout (push_constant) uniform parameter
 {
     uint ncols;
